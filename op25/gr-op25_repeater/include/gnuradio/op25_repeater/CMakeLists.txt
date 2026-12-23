@@ -28,6 +28,7 @@ install(FILES
     frame_assembler.h
     analog_udp.h
     rmsagc_ff.h
+    dmr_burst_demod_ff.h
     ambe_encoder_sb.h
     ysf_tx_sb.h
     dstar_tx_sb.h

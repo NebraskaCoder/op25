@@ -29,6 +29,8 @@ In the .json file, a "channel" is considered to the the receiver as it encapsula
 
 Trunking requires configuration of the appropriate trunking module name (currently only `tk_trbo.py`) and all the logical channels (LCNs) which comprise the system being monitored. Each LCN has to have the correct numeric id along with the frequency to tune and optionally the color code (CC) expected. If color code is unknown or unused, set it to 0.  Failure to map the correct LCN id to frequency will cause trunking not to work reliably.
 
+Repeaters which only transmit in short bursts, such as the rest channel of a TRBO Capacity Plus system, need `"filter_type": "dmr_burst"` along with `"demod_type": "fsk4"`. This measures timing and frequency from each frame sync instead of waiting for a tracking loop to settle. It only recognizes repeater (base station) syncs, not simplex, and does not by itself provide Capacity Plus trunking.
+
 ## Startup
 
 Much like op25's `rx.py`, `multi_rx.py` is best started using a shell script.

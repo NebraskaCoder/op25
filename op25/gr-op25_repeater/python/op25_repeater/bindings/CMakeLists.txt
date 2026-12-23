@@ -40,6 +40,7 @@ list(APPEND op25_repeater_python_files
     iqfile_source_python.cc
     p25_frame_assembler_python.cc
     rmsagc_ff_python.cc
+    dmr_burst_demod_ff_python.cc
     vocoder_python.cc
     ysf_tx_sb_python.cc
     python_bindings.cc)

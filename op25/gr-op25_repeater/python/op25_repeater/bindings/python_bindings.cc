@@ -32,6 +32,7 @@ namespace py = pybind11;
     void bind_iqfile_source(py::module& m);
     void bind_p25_frame_assembler(py::module& m);
     void bind_rmsagc_ff(py::module& m);
+    void bind_dmr_burst_demod_ff(py::module& m);
     void bind_vocoder(py::module& m);
     void bind_ysf_tx_sb(py::module& m);
 // ) END BINDING_FUNCTION_PROTOTYPES
@@ -73,6 +74,7 @@ PYBIND11_MODULE(op25_repeater_python, m)
         bind_iqfile_source(m);
         bind_p25_frame_assembler(m);
         bind_rmsagc_ff(m);
+        bind_dmr_burst_demod_ff(m);
         bind_vocoder(m);
         bind_ysf_tx_sb(m);
     // ) END BINDING_FUNCTION_CALLS
