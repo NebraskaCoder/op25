@@ -10,6 +10,9 @@ stderr*
 *.liq
 *.bin
 op25_python
+hunt*.log
+hunt*.jsonl
+hunt*.cmd
 
 # Tracked files that would otherwise be excluded
 !op25.sh

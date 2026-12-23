@@ -43,6 +43,14 @@ If you want to hear audio, you will also need to start an audio server in a sepa
 ./audio.py -u 23466
 ```
 
+## Finding DMR systems
+
+`dmr_hunt.py` uses a wideband SDR (Airspy at 10 MHz by default) to check every active channel in a window for DMR at once. It identifies Capacity Plus, Connect Plus, Tier III and Hytera XPT systems and logs color codes, rest channel, beacon timing and talkgroups as they are heard.
+```
+./dmr_hunt.py --bands uhf,vhf
+```
+Events are printed and appended to `hunt.log` as they happen, so `tail -f hunt.log` follows along from elsewhere. Type `hold`, `next`, `tune 462.5` or `list` while it is running, or append them to `hunt.cmd`. An optional `hunt_known.tsv` (MHz, tab, name) is used to point out frequencies which are not listed there.
+
 ## Known Issues & Limitations
 
 At present, `tk_trbo.py` does not attempt to do any blacklisting, whitelisting or priority of group addresses (tgids).  It will attempt to stay on the same tgid for the duration of the voice call + 2 seconds 'hold time' even if a second voice grant appears while the first is still active.  Up to this point, most effort has focussed on implementing protocol decode building blocks, tuning logic and mapping of LCN addresses into physical frequencies.
