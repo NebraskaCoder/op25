@@ -19,6 +19,7 @@
 
 import sys
 import os
+import shutil
 import time
 import subprocess
 import json
@@ -36,6 +37,10 @@ _def_sps = 5
 _def_sps_mult = 2
 
 GNUPLOT = '/usr/bin/gnuplot'
+GNUPLOT_TERM = 'x11'
+if sys.platform == 'darwin':     # Homebrew/MacPorts gnuplot; X11 is not normally present
+    GNUPLOT = shutil.which('gnuplot') or '/opt/homebrew/bin/gnuplot'
+    GNUPLOT_TERM = 'qt'
 
 Y_AVG    = 0.03
 FFT_AVG  = 0.05
@@ -193,7 +198,7 @@ class wrap_gp(object):
             self.sequence += 1
             h += 'set output "%s/%s"\n' % (self.output_dir, filename)
         else:
-            h= 'set terminal x11 noraise\n'
+            h= 'set terminal %s noraise\n' % GNUPLOT_TERM
 
         #background = 'set object 1 circle at screen 0,0 size screen 1 fillcolor rgb"black"\n' #FIXME!
         background = ''

@@ -1,6 +1,6 @@
 # How to Install OP25
 
-These high level instructions will lead you through installing op25 on Debian based Linux systems such as Ubuntu, Linux Mint and similar.
+These high level instructions will lead you through installing op25 on Debian based Linux systems such as Ubuntu, Linux Mint and similar. For macOS see [README-macos.md](README-macos.md).
 
 **Note 1:** op25 is currently tested against gnuradio-3.7/python2 with Ubuntu 16.04 and gnuradio-3.8/python3 with Ubuntu 20.04. Build environment automatically figures out which version of gnuradio you have and therefore which version of python to use. 
 

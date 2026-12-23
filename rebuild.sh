@@ -19,6 +19,14 @@ do
 done
 
 git pull
+
+if [ "$(uname)" = "Darwin" ]; then
+  case $BUILD_TYPE in
+    *Debug) exec ./install-macos.sh -d ;;
+    *)      exec ./install-macos.sh ;;
+  esac
+fi
+
 cd build
 rm -rf *
 cmake ../ $BUILD_TYPE 2>&1 | tee cmake.log

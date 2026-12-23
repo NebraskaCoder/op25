@@ -29,6 +29,7 @@ import socket
 import errno
 import struct
 import ctypes
+import ctypes.util
 import numpy as np
 from log_ts import log_ts
 
@@ -339,6 +340,165 @@ class pa_sound(object):
 
 
 
+class _struct_PaStreamParameters(Structure):
+    _fields_ = [("device", c_int),
+                ("channelCount", c_int),
+                ("sampleFormat", c_ulong),
+                ("suggestedLatency", c_double),
+                ("hostApiSpecificStreamInfo", c_void_p)]
+
+class _struct_PaDeviceInfo(Structure):
+    _fields_ = [("structVersion", c_int),
+                ("name", c_char_p),
+                ("hostApi", c_int),
+                ("maxInputChannels", c_int),
+                ("maxOutputChannels", c_int),
+                ("defaultLowInputLatency", c_double),
+                ("defaultLowOutputLatency", c_double),
+                ("defaultHighInputLatency", c_double),
+                ("defaultHighOutputLatency", c_double),
+                ("defaultSampleRate", c_double)]
+
+# Python CTypes wrapper to PortAudio (used on macOS, where neither ALSA nor PulseAudio is native)
+class portaudio_sound(object):
+    PA_INT16 = 0x00000008
+    PA_NO_DEVICE = -1
+    PA_OUTPUT_UNDERFLOWED = -9980
+
+    def __init__(self):
+        self.libpa = self.load_library()
+        self.libpa.Pa_GetErrorText.restype = c_char_p
+        self.libpa.Pa_GetDeviceInfo.restype = POINTER(_struct_PaDeviceInfo)
+        self.libpa.Pa_OpenStream.argtypes = [POINTER(c_void_p), c_void_p, POINTER(_struct_PaStreamParameters),
+                                             c_double, c_ulong, c_ulong, c_void_p, c_void_p]
+        self.libpa.Pa_WriteStream.argtypes = [c_void_p, c_char_p, c_ulong]
+        for fn in ("Pa_StartStream", "Pa_AbortStream", "Pa_CloseStream"):
+            getattr(self.libpa, fn).argtypes = [c_void_p]
+        self.stream = c_void_p(None)
+        self.device = self.PA_NO_DEVICE
+        self.framesize = 0
+        self.rate = 0
+        self.play_until = 0.0       # estimated time at which audio already written runs out
+        self.threshold = 0          # bytes to accumulate before (re)starting playback
+        self.pending = bytearray()  # audio held back until threshold is reached
+        self.buffering = True
+
+    @staticmethod
+    def load_library():
+        found = ctypes.util.find_library("portaudio")
+        names = [found] if found else []
+        names += ["/opt/homebrew/lib/libportaudio.2.dylib", "/usr/local/lib/libportaudio.2.dylib", "/opt/local/lib/libportaudio.2.dylib"]
+        for name in names:
+            try:
+                return cdll.LoadLibrary(name)
+            except OSError:
+                pass
+        raise OSError("PortAudio not found; try: brew install portaudio")
+
+    def failed(self, what, err):
+        if err >= 0:
+            return False
+        sys.stderr.write("PortAudio %s failed: %s\n" % (what, self.libpa.Pa_GetErrorText(c_int(err)).decode()))
+        return True
+
+    def outputs(self):
+        devs = []
+        for i in range(self.libpa.Pa_GetDeviceCount()):
+            info = self.libpa.Pa_GetDeviceInfo(i).contents
+            if info.maxOutputChannels > 0:
+                devs.append((i, info.name.decode("utf-8", "replace")))
+        return devs
+
+    # hwdev is "default", or any part of an output device name, e.g. "MacBook" or "AirPods"
+    def open(self, hwdev):
+        err = self.libpa.Pa_Initialize()
+        if self.failed("initialize", err):
+            return err
+        self.device = self.libpa.Pa_GetDefaultOutputDevice()
+        if hwdev.lower() not in ("", "default", "pulse"):
+            matches = [i for i, name in self.outputs() if hwdev.lower() in name.lower()]
+            if matches:
+                self.device = matches[0]
+            else:
+                sys.stderr.write("audio device '%s' not found, using default. Available: %s\n" % (hwdev, ", ".join(name for i, name in self.outputs())))
+        if self.device == self.PA_NO_DEVICE:
+            sys.stderr.write("no audio output device available\n")
+            self.libpa.Pa_Terminate()
+            return -1
+        sys.stderr.write("audio output: %s\n" % self.libpa.Pa_GetDeviceInfo(self.device).contents.name.decode("utf-8", "replace"))
+        return 0
+
+    def setup(self, pcm_format, pcm_channels, pcm_rate, pcm_buffer_size):
+        # always 16 bit signed native-endian samples
+        self.framesize = 2 * pcm_channels
+        self.rate = pcm_rate
+        self.threshold = int(pcm_buffer_size * 0.75) * self.framesize   # same start threshold as ALSA
+        params = _struct_PaStreamParameters(self.device, pcm_channels, self.PA_INT16, float(pcm_buffer_size) / pcm_rate, None)
+        err = self.libpa.Pa_OpenStream(byref(self.stream), None, byref(params), float(pcm_rate), 0, 0, None, None)
+        if self.failed("open stream", err):
+            return err
+        err = self.libpa.Pa_StartStream(self.stream)
+        self.failed("start stream", err)
+        return err
+
+    def close(self):
+        if self.stream.value is None:
+            return
+        self.libpa.Pa_CloseStream(self.stream)
+        self.stream.value = None
+        self.libpa.Pa_Terminate()
+
+    def flush(self):
+        data = bytes(self.pending)
+        self.pending = bytearray()
+        if not data:
+            return 0
+        n_frames = len(data) // self.framesize
+        self.play_until = max(self.play_until, time.monotonic()) + n_frames / self.rate
+        err = self.libpa.Pa_WriteStream(self.stream, data, n_frames)
+        if err == self.PA_OUTPUT_UNDERFLOWED:   # expected after any silence; the data was still accepted
+            return 0
+        self.failed("write", err)
+        return err
+
+    def write(self, pcm_data):
+        if self.stream.value is None:
+            sys.stderr.write("PCM device is closed\n")
+            return -1
+        # Decoded audio arrives in bursts. If the output has run dry, build up a
+        # cushion before resuming so that playback does not stutter.
+        if not self.buffering and time.monotonic() >= self.play_until:
+            self.buffering = True
+        self.pending += pcm_data
+        if self.buffering and len(self.pending) < self.threshold:
+            return 0
+        self.buffering = False
+        return self.flush()
+
+    # Release anything still held back. The stream keeps running, so there is no need to wait for it.
+    def drain(self):
+        if self.stream.value is None:
+            return -1
+        self.buffering = True
+        return self.flush()
+
+    def drop(self):
+        if self.stream.value is None:
+            return -1
+        self.pending = bytearray()
+        self.buffering = True
+        self.play_until = 0.0
+        self.libpa.Pa_AbortStream(self.stream)
+        err = self.libpa.Pa_StartStream(self.stream)
+        self.failed("restart", err)
+        return err
+
+    def dump(self):
+        pass
+
+    def check(self):    # called when no audio has arrived for a while
+        return self.drain()
+
 # Wrapper to emulate pcm writes of sound samples to stdout (for liquidsoap)
 class stdout_wrapper(object): 
     def __init__(self):
@@ -398,6 +558,12 @@ class socket_audio(object):
             pcm_device = "stdout"
             sys.stdout = os.fdopen(sys.stdout.fileno(), 'wb', 0) # reopen stdout with buffering disabled
             self.pcm = stdout_wrapper()
+        elif sys.platform == "darwin":
+            try:
+                self.pcm = portaudio_sound()
+                sys.stderr.write("using PortAudio sound system\n")
+            except Exception as e:
+                sys.stderr.write("unable to load PortAudio library\n%s\n" % e)
         else:
             if pcm_device.lower() == "pulse":
                 try:
