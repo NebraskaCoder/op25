@@ -80,12 +80,19 @@ class wrap_gp(object):
     def attach_gp(self):
         args = [GNUPLOT]
         exe  = GNUPLOT
-        self.gp = subprocess.Popen(args, executable=exe, stdin=subprocess.PIPE)
+        try:
+            self.gp = subprocess.Popen(args, executable=exe, stdin=subprocess.PIPE)
+        except OSError as e:
+            self.gp = None      # plot is disabled, but the receiver carries on
+            sys.stderr.write("Unable to start gnuplot, plot disabled: %s\n" % e)
 
     def set_sps(self, sps):
         self.sps = int(sps)
 
     def kill(self):
+        if self.gp is None:
+            self.out_q = None
+            return
         try:
             self.gp.stdin.close()   # closing pipe should cause subprocess to exit
         except IOError:
@@ -110,6 +117,8 @@ class wrap_gp(object):
         self.output_dir = v
 
     def plot(self, buf, bufsz, mode='eye'):
+        if self.gp is None:
+            return len(buf)
         BUFSZ = bufsz
         consumed = min(len(buf), BUFSZ-len(self.buf))
         if len(self.buf) < BUFSZ:
