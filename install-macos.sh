@@ -7,15 +7,18 @@
 
 usage()
 {
-  echo "Usage: $0 [-p]"
+  echo "Usage: $0 [-d] [-p]"
+  echo "  -d   debug build of op25"
   echo "  -p   also install gnuplot, needed for plots (pulls in Qt 6 and may"
   echo "       upgrade other Homebrew packages)"
   exit 2
 }
 
 PLOTS=""
-while getopts 'ph' c; do
+BUILD_TYPE=Release
+while getopts 'dph' c; do
   case $c in
+    d) BUILD_TYPE=Debug ;;
     p) PLOTS="gnuplot" ;;
     *) usage ;;
   esac
@@ -76,7 +79,7 @@ cmake --install build/osmosdr
 
 echo "====== building op25"
 rm -rf build/op25
-cmake -S . -B build/op25 -Wno-dev \
+cmake -S . -B build/op25 -Wno-dev -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
   -DCMAKE_INSTALL_PREFIX="$VENV" -DPYTHON_EXECUTABLE="$VENV/bin/python"
 cmake --build build/op25 -j "$JOBS"
 cmake --install build/op25

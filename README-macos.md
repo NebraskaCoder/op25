@@ -6,8 +6,9 @@ Tested on Apple Silicon, macOS 26, Homebrew GNU Radio 3.10 and an Airspy.
     cd op25/gr-op25_repeater/apps
     ./multi_rx.py -c your_config.json -v 1
 
-Everything is installed into `./venv`; sudo is not used. Re-run the script after
-pulling changes, or after Homebrew upgrades GNU Radio or Python. gr-osmosdr is
+Everything is installed into `./venv`; sudo is not used. Use `./rebuild.sh`
+to pull changes and rebuild. Re-run the script after Homebrew upgrades GNU Radio
+or Python. gr-osmosdr is
 built from source because Homebrew does not package it. For other radios (e.g.
 HackRF), install their Homebrew package before running the script.
 

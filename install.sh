@@ -3,6 +3,11 @@
 # op25 install script for debian based systems
 # including ubuntu 14/16 and raspbian
 
+if [ "$(uname)" = "Darwin" ]; then
+	echo "====== this script is for debian based systems, on macOS use ./install-macos.sh"
+	exit 1
+fi
+
 if [ ! -d op25/gr-op25 ]; then
 	echo ====== error, op25 top level directories not found
 	echo ====== you must change to the op25 top level directory
