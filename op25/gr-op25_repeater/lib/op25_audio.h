@@ -81,6 +81,8 @@ private:
 public:
     op25_audio(const char* udp_host, int port, log_ts& logger, int debug, int msgq_id);
     op25_audio(const char* destination, log_ts& logger, int debug, int msgq_id);
+    op25_audio(const op25_audio&) = delete;
+    op25_audio& operator=(const op25_audio&) = delete;
     void stop();
     ~op25_audio();
 
