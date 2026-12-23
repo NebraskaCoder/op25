@@ -104,6 +104,21 @@ def get_int_dict(s, _id = 0):      # used to read blacklist/whitelist files
 
     return dict.fromkeys(d)
 
+def get_tag_dict(tags_file, _id = 0):  # used to read tab separated "id<tab>tag" files
+    tags = {}
+    try:
+        with open(tags_file, 'r', encoding="utf-8-sig") as f:
+            for line in f:
+                v = line.rstrip("\r\n").split("\t")
+                try:
+                    tags[int(v[0])] = v[1].strip('"')
+                except (IndexError, ValueError):       # comments, headers, blank lines
+                    continue
+    except (IOError) as ex:
+        sys.stderr.write("%s: %s\n" % (ex.strerror, tags_file))
+    sys.stderr.write("%s [%s] read %d tags from %s\n" % (log_ts.get(), _id, len(tags), tags_file))
+    return tags
+
 def from_dict(d, key, def_val):
     if key in d and d[key] != "":
         return d[key]

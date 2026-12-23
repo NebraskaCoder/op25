@@ -45,6 +45,7 @@ FREQ_EXPIRY_TIME = 1.2   # Number of seconds to allow freq to remain active with
 EXPIRY_TIMER = 0.2       # Number of seconds between checks for tgid/freq expiry
 PATCH_EXPIRY_TIME = 20.0 # Number of seconds until patch expiry
 WUID_EXPIRY_TIME = 14400 # Number of seconds until WUID registration expiry (4hrs, per TIA-102.AABD)
+DMR_CALL_TIMEOUT = 2.0   # Number of seconds without link control before a conventional DMR call is considered over
 CLEANUP_TIMER = 0.5      # Number of seconds between cleanup intervals
 CALL_LOG_MAX_LEN = 10    # Maximum number of call_log entries to retain
 
@@ -158,7 +159,10 @@ class rx_ctl(object):
         conv_state = None
         if rx_rcvr is None:
             conv_state = {'tgid': None, 'srcaddr': 0, 'encrypted': 0,
-                          'tag': 'Conventional', 'srctag': '', 'freq': freq, 'call_start': None}
+                          'tag': 'Conventional', 'srctag': '', 'freq': freq, 'call_start': None,
+                          'slot': None, 'dmr_time': 0,
+                          'tgid_tags': get_tag_dict(config['tgid_tags_file'], rx_name) if from_dict(config, 'tgid_tags_file', None) else {},
+                          'rid_tags': get_tag_dict(config['rid_tags_file'], rx_name) if from_dict(config, 'rid_tags_file', None) else {}}
 
         self.receivers[msgq_id] = {'msgq_id':    msgq_id,
                                    'config' :    config,
@@ -181,6 +185,9 @@ class rx_ctl(object):
     def process_qmsg(self, msg):
         curr_time = time.time()
         m_proto = ctypes.c_int16(msg.type() >> 16).value    # upper 16 bits of msg.type() is signed protocol
+        if m_proto == 1: # DMR m_proto=1
+            self.process_conv_dmr(msg, curr_time)
+            return
         if m_proto != 0: # P25 m_proto=0
             return
 
@@ -208,12 +215,7 @@ class rx_ctl(object):
             if self.debug >= 5:
                 sys.stderr.write("%s [%d] conv process_qmsg: type(%d)\n" % (log_ts.get(), m_rxid, m_type))
             if m_type == -1:                                        # channel idle/timeout
-                cs['tgid']       = None
-                cs['srcaddr']    = 0
-                cs['encrypted']  = 0
-                cs['tag']        = 'Conventional'
-                cs['srctag']     = ''
-                cs['call_start'] = None
+                self.clear_conv_state(cs)
                 updated += 1
             elif m_type == -3:                                      # P25 call data (srcaddr, grpaddr, encryption)
                 js = json.loads(msg.to_string())
@@ -224,10 +226,12 @@ class rx_ctl(object):
                     sys.stderr.write("%s [%d] conv call data: grpaddr(%d) srcaddr(%d) encrypted(%d)\n" % (log_ts.get(), m_rxid, grpaddr, srcaddr, encrypted))
                 if grpaddr != 0:
                     if cs['call_start'] is None or grpaddr != cs['tgid']:   # new call started
-                        self.log_call(0, m_rxid, cs['freq'], 0, 0, grpaddr, '', srcaddr, '')
+                        cs['tag'] = cs['tgid_tags'].get(grpaddr, '')
+                        self.log_call(0, m_rxid, cs['freq'], 0, 0, grpaddr, cs['tag'], srcaddr, cs['rid_tags'].get(srcaddr, ''))
                         cs['call_start'] = curr_time
                         cs['tgid']       = grpaddr
                     cs['srcaddr']   = srcaddr
+                    cs['srctag']    = cs['rid_tags'].get(srcaddr, '')
                     cs['encrypted'] = max(0, encrypted)
                     updated += 1
             elif m_type == 19:                                      # FDMA LCW — carries real TGID/srcaddr for conventional calls
@@ -242,10 +246,12 @@ class rx_ctl(object):
                             sys.stderr.write("%s [%d] conv lcw(0x00): ga(%d) sa(%d)\n" % (log_ts.get(), m_rxid, ga, sa))
                         if ga != 0:
                             if cs['call_start'] is None or ga != cs['tgid']:
-                                self.log_call(0, m_rxid, cs['freq'], 0, 0, ga, '', sa, '')
+                                cs['tag'] = cs['tgid_tags'].get(ga, '')
+                                self.log_call(0, m_rxid, cs['freq'], 0, 0, ga, cs['tag'], sa, cs['rid_tags'].get(sa, ''))
                                 cs['call_start'] = curr_time
                                 cs['tgid']       = ga
                             cs['srcaddr'] = sa
+                            cs['srctag']  = cs['rid_tags'].get(sa, '')
                             updated += 1
 
         if curr_time > (self.cleanup_timer + CLEANUP_TIMER):
@@ -253,6 +259,58 @@ class rx_ctl(object):
                 if self.receivers[rcvr]['rx_rcvr'] is not None:
                     self.receivers[rcvr]['rx_rcvr'].check_expired_hold(time.time())
             self.cleanup_timer = curr_time
+
+    def clear_conv_state(self, cs):
+        cs['tgid']       = None
+        cs['srcaddr']    = 0
+        cs['encrypted']  = 0
+        cs['tag']        = 'Conventional'
+        cs['srctag']     = ''
+        cs['call_start'] = None
+        cs['slot']       = None
+
+    # Follow DMR voice link control on conventional channels so the terminal can show who is talking
+    def process_conv_dmr(self, msg, curr_time):
+        m_type = ctypes.c_int16(msg.type() & 0xffff).value
+        m_rxid = int(msg.arg1()) >> 1
+        m_slot = (int(msg.arg1()) & 0x1) + 1
+        if m_rxid not in self.receivers or self.receivers[m_rxid]['conv_state'] is None:
+            return
+        cs = self.receivers[m_rxid]['conv_state']
+        if m_type == -1:                                        # sync timeout
+            self.clear_conv_state(cs)
+        elif m_type == 4:                                       # voice terminator
+            if cs['slot'] == m_slot:
+                self.clear_conv_state(cs)
+        elif m_type in (3, 7):                                  # voice header, embedded voice link control
+            lc   = msg.to_string()
+            flco = get_ordinals(lc[0:1]) & 0x3f
+            fid  = get_ordinals(lc[1:2])
+            opts = get_ordinals(lc[2:3])
+            dst  = get_ordinals(lc[3:6])
+            src  = get_ordinals(lc[6:9])
+            if fid == 0x10 and flco in (0x04, 0x07):            # Capacity Plus: rest channel is in the top byte of source
+                src &= 0xffff
+                private = (flco == 0x07)
+            elif flco in (0x00, 0x03):
+                private = (flco == 0x03)
+            else:                                               # talker alias, gps, etc.
+                return
+            # Two slots share this display; stay with the first call until it ends
+            if cs['slot'] not in (None, m_slot) and (curr_time - cs['dmr_time']) < DMR_CALL_TIMEOUT:
+                return
+            if cs['slot'] != m_slot or cs['tgid'] != dst or cs['srcaddr'] != src:
+                cs['slot']       = m_slot
+                cs['tgid']       = dst
+                cs['srcaddr']    = src
+                cs['tag']        = 'Private Call' if private else cs['tgid_tags'].get(dst, '')
+                cs['srctag']     = cs['rid_tags'].get(src, '')
+                cs['call_start'] = curr_time
+                self.log_call(0, m_rxid, cs['freq'], m_slot, 0, dst, cs['tag'], src, cs['srctag'])
+                if self.debug >= 1:
+                    sys.stderr.write("%s [%d] DMR call: slot(%d), tg(%d), tag(%s), src(%d), srctag(%s)\n" % (log_ts.get(), m_rxid, m_slot, dst, cs['tag'], src, cs['srctag']))
+            cs['encrypted'] = (opts >> 6) & 0x1
+            cs['dmr_time']  = curr_time
 
     # Check for control channel assignments to idle receivers
     def check_cc_assignments(self):
@@ -310,10 +368,12 @@ class rx_ctl(object):
                 rcvr_ids.append(str(rcvr))
             elif self.receivers[rcvr]['conv_state'] is not None:
                 cs = self.receivers[rcvr]['conv_state']
+                if cs['slot'] is not None and (time.time() - cs['dmr_time']) >= DMR_CALL_TIMEOUT:
+                    self.clear_conv_state(cs)                   # voice terminator was missed
                 sysname = from_dict(self.receivers[rcvr]['config'], 'trunking_sysname', '') or rcvr_name
                 d[str(rcvr)] = {
                     'freq':         cs['freq'],
-                    'tdma':         0,
+                    'tdma':         cs['slot'] if cs['slot'] is not None else 0,
                     'tgid':         cs['tgid'],
                     'system':       sysname,
                     'tag':          cs['tag'],

@@ -25,12 +25,14 @@ import ctypes
 import time
 import json
 import traceback
+from collections import deque
 from helper_funcs import *
 from log_ts import log_ts
 
 CC_HUNT_TIMEOUTS = 3   # number of sync timeouts to wait until control channel hunt
 VC_SRCH_TIME     = 3.0 # seconds to wait from VC tuning until hunt
 TGID_HOLD_TIME   = 2.0 # seconds to wait until releasing tgid after last GRANT message
+CALL_LOG_SIZE    = 100 # calls held until the terminal collects them
 
 class dmr_chan:
     def __init__(self, debug=0, lcn=0, freq=0):
@@ -41,15 +43,16 @@ class dmr_chan:
         self.debug = debug
         self.lcn = lcn
         self.frequency = freq
+        self.counter = 0
         self.slot = []
-        self.slot.append(_grant_info)
-        self.slot.append(_grant_info)
+        self.slot.append(_grant_info()) # each slot needs its own instance
+        self.slot.append(_grant_info())
 
     def set_debug(self, dbglvl):
         self.debug = dbglvl
 
 class dmr_receiver:
-    def __init__(self, msgq_id, frequency_set=None, fa_ctrl=None, chans={}, debug=0):
+    def __init__(self, msgq_id, frequency_set=None, fa_ctrl=None, chans={}, debug=0, ctl=None, name=""):
         class _states(object):
             IDLE = 0
             CC   = 1
@@ -70,6 +73,12 @@ class dmr_receiver:
         self.rest_lsn = 0
         self.active_tgids = {}
         self.tune_time = 0
+        self.ctl = ctl
+        self.name = name
+        self.net_id = None
+        self.site_id = None
+        self.pdu_count = 0
+        self.last_pdu = 0
 
     def set_debug(self, dbglvl):
         self.debug = dbglvl
@@ -84,14 +93,47 @@ class dmr_receiver:
 
     def to_json(self):  # ugly but required for compatibility with P25 trunking and terminal modules
         d = {}
+        t = time.time()
+        cc_freq = self.chans[self.chan_list[self.current_chan]].frequency
         d['type']           = 'trbo'
-        d['system']         = "tk_trbo"
-        d['top_line']       = "OP25 TRBO Trunking"
+        d['system']         = self.ctl.sysname
+        d['top_line']       = "TRBO"
+        if self.net_id is not None:
+            d['top_line']  += "  Net %d  Site %d %s" % (self.net_id, self.site_id, self.ctl.get_site_tag(self.net_id, self.site_id))
+            d['sysid']      = self.net_id
+            d['rfid']       = self.net_id   # web terminal looks up site_alias by rfid, stid
+            d['stid']       = self.site_id
+        d['top_line']      += "  CC %f  pdus %d" % (cc_freq / 1e6, self.pdu_count)
         d['secondary']      = ""
         d['frequencies']    = {}
         d['frequency_data'] = {}
         d['adjacent_data']  = {}
-        d['last_tsbk']      = 0
+        d['last_tsbk']      = self.last_pdu
+        for lcn in self.chan_list:
+            chan   = self.chans[lcn]
+            active = [s if (s.grant_time + TGID_HOLD_TIME) >= t else None for s in chan.slot]
+            last   = max(s.grant_time for s in chan.slot)
+            is_cc  = (self.current_state == self.states.CC) and (chan.frequency == cc_freq)
+            if any(active):
+                ago = "Now"
+            elif last == 0:
+                ago = "Never"
+            else:
+                ago = "%.1fm" % ((t - last) / 60.0)
+            tgids = [s.grp_addr if s else None for s in active]
+            srcs  = [s.src_addr if s else None for s in active]
+            d['frequency_data'][chan.frequency] = {
+                'type':          'control' if is_cc and not any(active) else 'voice',
+                'tgids':         tgids,
+                'tags':          [self.ctl.get_tgid_tag(tg) for tg in tgids],
+                'srcaddrs':      srcs,
+                'srctags':       [self.ctl.get_rid_tag(src) for src in srcs],
+                'last_activity': ago,
+                'mode':          None,
+                'counter':       chan.counter }
+            d['frequencies'][chan.frequency] = '- %f  lcn %d %s [ %s | %s ]  %s  count %d' % (
+                chan.frequency / 1e6, lcn, "cc   " if is_cc else "voice",
+                tgids[0] if tgids[0] is not None else "-", tgids[1] if tgids[1] is not None else "-", ago, chan.counter)
         return json.dumps(d)
 
     def process_grant(self, m_buf):
@@ -106,7 +148,7 @@ class dmr_receiver:
                     sys.stderr.write("%s [%d] CONNECT PLUS CHANNEL GRANT: srcAddr(%06x), grpAddr(%06x), lcn(%d), slot(%d), freq(%f)\n" % (log_ts.get(), self.msgq_id, src_addr, grp_addr, lcn, slot, (freq/1e6)))
                 if (grp_addr not in self.active_tgids) or ((grp_addr in self.active_tgids) and (lcn_sl != self.active_tgids[grp_addr])):
                     if self.debug >= 1:
-                        sys.stderr.write("%s [%d] Voice update:  tg(%d), freq(%f), slot(%d), lcn(%d)\n" % (log_ts.get(), self.msgq_id, grp_addr, (freq/1e6), slot, lcn))
+                        sys.stderr.write("%s [%d] Voice update:  tg(%d), freq(%f), slot(%d), lcn(%d), tag(%s)\n" % (log_ts.get(), self.msgq_id, grp_addr, (freq/1e6), slot, lcn, self.ctl.get_tgid_tag(grp_addr)))
                     self.frequency_set({'tuner': 1,
                                         'freq': freq,
                                         'slot': (slot + 1),
@@ -115,6 +157,9 @@ class dmr_receiver:
                                         'type': self.current_type,
                                         'time': time.time()})
                     self.active_tgids[grp_addr] = lcn_sl
+                    self.chans[lcn].counter += 1
+                    self.ctl.voice_call = {'tgid': grp_addr, 'srcaddr': src_addr, 'slot': slot + 1}
+                    self.ctl.log_call(self.net_id, freq, slot + 1, grp_addr, src_addr)
                 self.chans[lcn].slot[slot].grant_time = time.time()
                 self.chans[lcn].slot[slot].grp_addr = grp_addr
                 self.chans[lcn].slot[slot].src_addr = src_addr
@@ -179,6 +224,8 @@ class dmr_receiver:
         elif m_type >= 0:   # Receiving a PDU means sync must be present
             if self.msgq_id == 0:
                 self.cc_timeouts = 0
+            self.pdu_count += 1
+            self.last_pdu = time.time()
 
         # If voice channel not identified, begin LCN search
         if (self.msgq_id > 0) and (self.current_state == self.states.SRCH) and (self.tune_time + VC_SRCH_TIME < time.time()):
@@ -256,6 +303,8 @@ class dmr_receiver:
                 self.current_type = 1
                 if self.debug >= 2:
                     sys.stderr.write("%s [%d] System type is TRBO Connect Plus\n" % (log_ts.get(), self.msgq_id))
+            self.net_id = netId
+            self.site_id = siteId
             if self.msgq_id == 0:
                 if self.current_state != self.states.CC:
                     self.current_state=self.states.CC # Found control channel
@@ -355,13 +404,22 @@ class dmr_receiver:
 
     def get_status(self):
         d = {}
-        d['freq'] = 0
-        d['tdma'] = None
-        d['tgid'] = None
-        d['system'] = ""
-        d['tag'] = ""
-        d['srcaddr'] = 0
-        d['srctag'] = ""
+        call = self.ctl.voice_call if self.msgq_id == 1 else None
+        if call is not None:
+            tag = self.ctl.get_tgid_tag(call['tgid'])
+        elif self.msgq_id == 0:
+            tag = "Control Channel" if self.current_state == self.states.CC else "Searching"
+        else:
+            tag = "Idle"
+        d['freq'] = self.chans[self.chan_list[self.current_chan]].frequency
+        d['tdma'] = call['slot'] if call is not None else None
+        d['tgid'] = call['tgid'] if call is not None else None
+        d['system'] = self.ctl.sysname
+        d['tag'] = tag
+        d['srcaddr'] = call['srcaddr'] if call is not None else 0
+        d['srctag'] = self.ctl.get_rid_tag(call['srcaddr']) if call is not None else ""
+        d['svcopts'] = 0
+        d['hold_tgid'] = 0
         d['encrypted'] = 0
         d['mode'] = None
         d['stream'] = None
@@ -375,6 +433,19 @@ class rx_ctl(object):
         self.fa_ctrl = fa_ctrl
         self.debug = debug
         self.receivers = {}
+        self.voice_call = None      # call being followed by the voice receiver
+        self.call_log = deque(maxlen=CALL_LOG_SIZE)
+
+        # System wide settings may be given in any of the chans entries
+        cfg = {}
+        for _chan in chans:
+            for key in ('sysname', 'tgid_tags_file', 'rid_tags_file', 'site_alias'):
+                if from_dict(_chan, key, None) is not None:
+                    cfg.setdefault(key, _chan[key])
+        self.sysname    = from_dict(cfg, 'sysname', "tk_trbo")
+        self.site_alias = from_dict(cfg, 'site_alias', {})
+        self.tgid_tags  = get_tag_dict(cfg['tgid_tags_file'], self.sysname) if 'tgid_tags_file' in cfg else {}
+        self.rid_tags   = get_tag_dict(cfg['rid_tags_file'], self.sysname) if 'rid_tags_file' in cfg else {}
 
         self.chans = {}
         for _chan in chans:
@@ -394,12 +465,34 @@ class rx_ctl(object):
         for rcvr in self.receivers:
             self.receivers[rcvr].set_debug(dbglvl)
 
+    def get_tgid_tag(self, tgid):
+        return self.tgid_tags.get(tgid, "")
+
+    def get_rid_tag(self, rid):
+        return self.rid_tags.get(rid, "")
+
+    def get_site_tag(self, net_id, site_id):
+        return self.site_alias.get(str(net_id), {}).get(str(site_id), {}).get('alias', "")
+
+    def log_call(self, sysid, freq, slot, tgid, rid):
+        self.call_log.append({ "time":    time.time(),
+                               "sysid":   sysid,
+                               "rcvr":    1,
+                               "rcvrtag": self.receivers[1].name if 1 in self.receivers else "",
+                               "freq":    freq,
+                               "slot":    slot,
+                               "prio":    0,
+                               "tgid":    tgid,
+                               "tgtag":   self.get_tgid_tag(tgid),
+                               "rid":     rid,
+                               "rtag":    self.get_rid_tag(rid) })
+
     def post_init(self):
         for rx_id in self.receivers:
             self.receivers[rx_id].post_init()
 
     def add_receiver(self, msgq_id, config, meta_q = None, freq = 0):
-        self.receivers[msgq_id] = dmr_receiver(msgq_id, self.frequency_set, self.fa_ctrl, self.chans, self.debug)
+        self.receivers[msgq_id] = dmr_receiver(msgq_id, self.frequency_set, self.fa_ctrl, self.chans, self.debug, self, from_dict(config, 'name', "chan[%d]" % msgq_id))
 
     def process_qmsg(self, msg):
         m_proto = ctypes.c_int16(msg.type() >> 16).value    # upper 16 bits of msg.type() is signed protocol
@@ -424,6 +517,7 @@ class rx_ctl(object):
                 if self.receivers[0].current_type > 0: # turn off voice channel receiver for Connect Plus systems
                     if self.debug >=2:
                         sys.stderr.write("%s Shutting off voice channel lcn(%d), slot(%d)\n" % (log_ts.get(), act_lcn, act_slot))
+                    self.voice_call = None
                     self.receivers[1].vc_timeouts = 0
                     self.receivers[1].current_state = self.receivers[1].states.IDLE
                     self.fa_ctrl({'tuner': 1, 'cmd': 'set_slotid', 'slotid': 4})
@@ -433,7 +527,7 @@ class rx_ctl(object):
         rcvr_ids = []
         for rcvr in self.receivers:
             if self.receivers[rcvr] is not None:
-                rcvr_name = ("chan[%d]" % self.receivers[rcvr].msgq_id)
+                rcvr_name = self.receivers[rcvr].name
                 d[str(rcvr)] = json.loads(self.receivers[rcvr].get_status())
                 d[str(rcvr)]['name'] = rcvr_name
                 rcvr_ids.append(str(rcvr))
@@ -441,15 +535,15 @@ class rx_ctl(object):
         return json.dumps(d)
 
     def get_call_log(self):
-        d = {'json_type': 'call_log', 'log': []}    # stub function for compatibility (does nothing)
+        d = {'json_type': 'call_log', 'log': []}
+        while self.call_log:                        # deque append/popleft are thread safe
+            d['log'].append(self.call_log.popleft())
         return json.dumps(d)
 
     def to_json(self):
         d = {'json_type': 'trunk_update'}
-        syid = 0;
-        for rcvr in self.receivers:
-            d[syid] = json.loads(self.receivers[rcvr].to_json())
-            syid += 1
+        if 0 in self.receivers:     # control channel receiver has the system state
+            d[0] = json.loads(self.receivers[0].to_json())
         d['nac'] = 0
         return json.dumps(d)
 
