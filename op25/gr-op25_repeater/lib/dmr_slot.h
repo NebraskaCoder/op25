@@ -71,7 +71,7 @@ public:
 	bool load_slot(const uint8_t slot[], uint64_t sl_type);
 	inline void set_slot_mask(int mask) { d_slot_mask = mask; };
 	inline uint8_t get_cc() { return d_cc; };
-	inline void reset_cc() { d_cc = 0; };
+	inline void reset_cc() { d_cc = 0; d_new_cc_seen = 0; };
 	// The color code is the carrier's, the same on both timeslots: a slot that hasn't learned one (0)
 	// takes the other slot's, so a voice call with no data burst on its own slot (no header, as from a
 	// base station that starts straight in voice superframes) still has its EMBs accepted.
@@ -100,6 +100,9 @@ private:
 	bool        d_dhdr_valid;	// flag indicating if DHDR data is valid
 	uint64_t    d_type;
 	uint8_t     d_cc;
+	uint8_t     d_new_cc = 0;	// a different color code
+	int         d_new_cc_seen = 0;	// and how many data bursts in a row had it
+	static const int NEW_CC_BURSTS = 3;
 	int         d_msgq_id;
 	int         d_debug;
 	int         d_chan;

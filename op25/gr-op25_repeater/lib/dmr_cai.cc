@@ -120,7 +120,10 @@ dmr_cai::load_frame(const uint8_t fr_sym[], bool& unmute) {
 	}
 
 	// decode the slot data
+	uint8_t old_cc = d_slot[d_chan].get_cc();
 	unmute = d_slot[d_chan].load_slot(d_frame + 24, sl_sync);
+	if (old_cc != 0x0 && d_slot[d_chan].get_cc() != old_cc)
+		d_slot[d_chan ^ 1].reset_cc();	// another repeater: the other slot has to follow
 	if (d_slot[d_chan].get_cc() != 0x0)
 		d_slot[d_chan ^ 1].adopt_cc(d_slot[d_chan].get_cc());
 

@@ -147,10 +147,20 @@ dmr_slot::decode_slot_type() {
 		return false;
 	
 	uint8_t slot_cc = get_slot_cc();
-	if ((d_cc != slot_cc) && (d_cc == 0x0))
+	if (d_cc == slot_cc) {
+		d_new_cc_seen = 0;
+	} else if (d_cc == 0x0) {
 		d_cc = slot_cc;
-	else if (d_cc != slot_cc)
-		return false;
+	} else {
+		// Another color code is an error, unless it persists: then this is another repeater, and the
+		// color code we have came from what was still in the pipeline when the receiver was retuned.
+		d_new_cc_seen = (slot_cc == d_new_cc) ? d_new_cc_seen + 1 : 1;
+		d_new_cc = slot_cc;
+		if (d_new_cc_seen < NEW_CC_BURSTS)
+			return false;
+		d_cc = slot_cc;
+		d_new_cc_seen = 0;
+	}
 
 	if (d_debug >= 10) {
 		fprintf(stderr, "%s Slot(%d), CC(%x), Data Type=%x, gly_errs=%d\n", logts.get(d_msgq_id), d_chan, get_slot_cc(), get_data_type(), gly_errs);
