@@ -41,7 +41,7 @@ Capacity Plus has no control channel. Idle radios wait on the "rest channel", on
 |---|---|
 | `sysname` | must match the `trunking_sysname` of the channel |
 | `repeaters` | repeater number and frequency. Repeater 1 carries LSN 1 and 2, repeater 2 LSN 3 and 4, and so on. A log line tells if the rest channel moves to a repeater which is not listed |
-| `cc` | color code. Others are ignored, all are accepted if left out |
+| `cc` | color code. Others are ignored, all are accepted if left out. Leave it out if the repeaters have different ones |
 | `whitelist`, `blacklist` | talkgroup files, as for P25 |
 | `tgid_tags_file`, `rid_tags_file` | talkgroup and radio names, tab separated |
 | `crypt_behavior` | 2 = do not follow encrypted calls |

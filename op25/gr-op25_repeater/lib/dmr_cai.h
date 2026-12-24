@@ -40,6 +40,7 @@ public:
     void set_debug(int debug);
 	inline int chan() { return d_chan; };
 	inline void set_slot_mask(int mask);
+	inline void reset_cc() { d_slot[0].reset_cc(); d_slot[1].reset_cc(); };
 
 private:
 	static const int FRAME_SIZE = 288; // frame length in bits

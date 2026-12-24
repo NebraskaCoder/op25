@@ -65,8 +65,10 @@ namespace gr {
                 if (d_sync)
                     d_sync->set_nac(j["nac"].get<int>());
             } else if (cmd == "sync_reset") {
-                if (d_sync)
+                if (d_sync) {           // sent when the receiver is tuned to another frequency
                     d_sync->sync_reset();
+                    d_sync->retuned();
+                }
             } else if (cmd == "call_end") {
                 if (d_sync)
                     d_sync->call_end();
