@@ -119,7 +119,7 @@ class p25_demod_base(gr.hier_block2):
         self.baseband_amp = blocks.multiply_const_ff(_def_bb_gain)
         coeffs = op25_c4fm_mod.c4fm_taps(sample_rate=self.if_rate, span=9, generator=op25_c4fm_mod.transfer_function_rx).generate()
         sps = self.if_rate // self.symbol_rate
-        if filter_type == 'rrc':
+        if filter_type in ('rrc', 'dmr_burst'):
             ntaps = 7 * sps
             if ntaps & 1 == 0:
                 ntaps += 1
@@ -175,6 +175,11 @@ class p25_demod_base(gr.hier_block2):
             self.baseband_amp = op25_repeater.rmsagc_ff(alpha=0.01, k=1.0)
             self.symbol_filter = filter.fir_filter_fff(1, coeffs)
             self.slicer = digital.binary_slicer_fb()
+        elif filter_type == 'dmr_burst':    # DMR repeaters with short transmissions, e.g. TRBO Capacity Plus
+            self.symbol_filter = filter.fir_filter_fff(1, coeffs)
+            self.fsk4_demod = op25_repeater.dmr_burst_demod_ff(self.if_rate, self.symbol_rate)
+            levels = [ -2.0, 0.0, 2.0, 4.0 ]
+            self.slicer = op25_repeater.fsk4_slicer_fb(self.msgq_id, self.debug, levels)
         elif filter_type == "widepulse":
             coeffs = op25_c4fm_mod.c4fm_taps(sample_rate=self.if_rate, span=9, generator=op25_c4fm_mod.transfer_function_rx).generate(rate_multiplier = 2.0)
             self.symbol_filter = filter.fir_filter_fff(1, coeffs)
@@ -367,7 +372,7 @@ class p25_demod_cb(p25_demod_base):
         self.lo_freq = 0
         self.float_sink = {}
         self.complex_sink = {}
-        if filter_type == 'rrc':
+        if filter_type in ('rrc', 'dmr_burst'):
             self.set_baseband_gain(0.61)
         elif filter_type == 'widepulse':
             self.set_baseband_gain(0.7)
@@ -376,6 +381,9 @@ class p25_demod_cb(p25_demod_base):
         fdma_cutoff = 7000
         tdma_cutoff = 9600
         trans_width = 1200
+        if filter_type == 'dmr_burst':  # keep out more noise, weak bursts have no other margin
+            fdma_cutoff = tdma_cutoff = 4200
+            trans_width = 1000
         #
         decimation = int(input_rate / if_rate)
         resampled_rate = float(input_rate) / float(decimation)

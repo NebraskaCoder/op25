@@ -404,6 +404,9 @@ class p25_demod_cb(p25_demod_base):
         #fb = fa + 1450
         fa = 6250
         fb = fa + 1250
+        if filter_type == 'dmr_burst':  # keep out more noise, weak bursts have no other margin
+            fa = 3700
+            fb = fa + 1000
         cutoff_coeffs = filter.firdes.low_pass(1.0, self.if_rate, (fb+fa)/2, fb-fa, window.WIN_HANN)
         self.cutoff = filter.fir_filter_ccf(1, cutoff_coeffs)
 
