@@ -53,7 +53,7 @@ BANDS = {           # window centers, MHz. Repeater outputs only where the band 
     '900': [937.5],
 }
 BS_VOICE, MS_VOICE = 0x755fd7df75f7, 0x7f7d5dd57dfd     # the data syncs are the inverse of these
-HELP = "commands: next | hold | go | tune MHZ | dwell SECONDS | skip MHZ | list | quit"
+HELP = "commands: next | hold | go | tune MHZ | dwell SECONDS | skip MHZ | watch MHZ | list | quit"
 
 # ---------------------------------------------------------------- per channel worker (separate process)
 _w = {}
@@ -114,6 +114,27 @@ def analyze(job):
     return r
 
 # ---------------------------------------------------------------- what the messages mean
+def capplus_calls(b):
+    """calls in progress according to a Capacity Plus status block: [(slot, 'voice' or 'data', id), ...]
+    Slots are numbered across the whole system, two per repeater. One bitmap covers group voice with
+    8 bit talkgroups, then an optional second one covers private and data calls with 16 bit ids."""
+    calls = []
+    if not b[2] & 0x80:                                 # continuation of an earlier block
+        return calls
+    pos = 4
+    for slot in range(1, 9):
+        if b[3] & (0x100 >> slot):
+            calls.append((slot, 'voice', b[pos] if pos < 10 else None))
+            pos += 1
+    # next byte has always been zero so far, presumably voice on slots 9 and up
+    if pos < 8 and b[pos] == 0 and b[pos + 1] & 0x80:
+        bits, pos = b[pos + 2], pos + 3
+        for slot in range(1, 9):
+            if bits & (0x100 >> slot):
+                calls.append((slot, 'data', (b[pos] << 8) + b[pos + 1] if pos + 1 < 10 else None))
+                pos += 2
+    return calls
+
 def interpret(t, b):
     """returns (system type or None, color code or None, {details})"""
     if t == 0 and len(b) >= 5:                          # short link control
@@ -129,7 +150,9 @@ def interpret(t, b):
         return None, cc, {}
     if t == 5 and len(b) >= 11:                         # control block
         op, fid, cc = b[0] & 0x3f, b[1], b[10]
-        if fid == 0x10 and op in (59, 62):
+        if fid == 0x10 and op == 62:
+            return 'Capacity Plus', cc, {'rest': b[2] & 0x1f, 'calls': capplus_calls(b)}
+        if fid == 0x10 and op == 59:
             return 'Capacity Plus', cc, {'rest': b[2] & 0x1f}
         if fid == 6 and op in (1, 3):
             return 'Connect Plus', cc, {}
@@ -159,10 +182,12 @@ class Hunter:
         self.known = self.read_known(args.known)
         self.chans = {}
         self.skip = set()
+        self.watch = {}             # always looked at, however weak: {frequency: best level lately}
         self.dropped = 0
         self.commands = queue.Queue()
         if os.path.exists(self.state_file):
             for k, v in json.load(open(self.state_file)).items():
+                v.update(_starts=[], _end=-9.0)         # stream times of an earlier run
                 self.chans[int(k)] = v
 
     def log(self, kind, text, **data):
@@ -223,11 +248,15 @@ class Hunter:
             for key in ('rest', 'net', 'site'):
                 if key in d:
                     votes[key, d[key]] += 1
+            for call in d.get('calls', []):
+                votes['call', call] += 1
             if 'tg' in d and d['tg']:
                 talk[slot, d['tg'], d['src'], d['enc']] = talk.get((slot, d['tg'], d['src'], d['enc']), 0) + (3 if t == 3 else 1)
         # crc failures are not flagged by the decoder, so only believe what is repeated
         tally = c['votes']
         for (key, val), n in votes.items():
+            if key == 'call':
+                continue
             tally.setdefault(key, {})
             tally[key][str(val)] = tally[key].get(str(val), 0) + n
         for key in ('type', 'cc', 'net', 'site'):
@@ -244,6 +273,19 @@ class Hunter:
             c['rest'] = v
         if c.pop('dirty', False):
             self.log('ID', "%.4f MHz  %s  %s" % (f / 1e6, self.describe(c), self.name(f)), freq=f, **{k: c.get(k) for k in ('type', 'cc', 'net', 'site', 'rest')})
+
+        # calls anywhere in a Capacity Plus system, as announced by this repeater
+        for (key, val), n in votes.items():
+            if key != 'call' or n < 2 or c.get('type') != 'Capacity Plus':
+                continue
+            slot, kind, ident = val
+            seen = "%s/%s/%s" % val
+            if time.time() - c['calls'].get(seen, 0) > 3:
+                self.log('CALL', "%.4f MHz  says slot %d (repeater %d) busy: %s" % (f / 1e6, slot, (slot + 1) // 2,
+                         "TALKGROUP %s" % ident if kind == 'voice' else "data or private call to %s" % ident), freq=f, slot=slot, call=kind, id=ident)
+                if kind == 'voice' and ident is not None:
+                    c['tgs'][str(ident)] = c['tgs'].get(str(ident), 0) + 1
+            c['calls'][seen] = time.time()
 
         for (slot, tg, src, enc), n in talk.items():
             key = "%d/%d/%d" % (slot, tg, src)
@@ -371,6 +413,13 @@ class Hunter:
         # a channel's skirts are not channels of their own
         keep = [c for c in cands if not any(abs(o - c) < 9000 and cands[o] > cands[c] for o in cands if o != c)]
         keep = sorted((c for c in keep if c not in self.skip), key=lambda c: -cands[c])[:MAX_CHANS]
+        for c in self.watch:
+            if abs(c - center) < rate * 0.42:
+                i = int(round((c - center) / bw + N / 2))
+                cands.setdefault(c, max(0.0, float(level[i - 1:i + 2].max())))
+                self.watch[c] = max(self.watch[c], cands[c])
+                if c not in keep:
+                    keep.append(c)
         X = np.fft.fft(x)
         cn = int(CH_RATE * n / rate)
         off = np.fft.fftfreq(cn, 1 / CH_RATE)
@@ -435,6 +484,8 @@ class Hunter:
                             dwell = float(v[1])
                         elif v[0] == 'skip':
                             self.skip.add(int(round(float(v[1]) * 1e6)))
+                        elif v[0] == 'watch':
+                            self.watch[int(round(float(v[1]) * 1e6))] = 0.0
                         elif v[0] == 'list':
                             self.list()
                         else:
@@ -464,7 +515,7 @@ class Hunter:
                 if center != self.center:
                     continue
                 jobs = self.extract(center, x)
-                busy.update(j[0] for j in jobs)
+                busy.update(j[0] for j in jobs if j[1] >= MIN_SNR)
                 results = pool.map(analyze, jobs, chunksize=1)
                 strong = {f: c['snr'] for f, c in self.chans.items() if time.time() - c['last'] < 1.0}
                 strong.update({r['freq']: r['snr'] for r in results if r['bs']})
@@ -476,6 +527,10 @@ class Hunter:
                     live = sorted(f for f, c in self.chans.items() if time.time() - c['last'] < 10 and abs(f - center) < self.args.rate / 2)
                     self.log('...', "%.1f MHz %s  %d busy channels, DMR now: %s%s" % (center / 1e6, "holding" if hold else "%d/%ds" % (time.time() - started, dwell),
                              len(busy), " ".join("%.4f" % (f / 1e6) for f in live) or "none", "  (%d blocks dropped)" % self.dropped if self.dropped else ""))
+                    near = [w for w in sorted(self.watch) if abs(w - center) < self.args.rate * 0.42]
+                    if near:
+                        self.log('WATCH', "strongest in 10s: " + "  ".join("%.4f %.0f dB" % (w / 1e6, self.watch[w]) for w in near))
+                        self.watch.update(dict.fromkeys(near, 0.0))
                     self.save()
         finally:
             self.save()
