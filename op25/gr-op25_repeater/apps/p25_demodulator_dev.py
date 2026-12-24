@@ -457,7 +457,7 @@ class p25_demod_cb(p25_demod_base):
     def set_relative_frequency(self, freq):
         if abs(freq) > (((self.input_rate * self.usable_bw) / 2) - (self.if_rate / 2)):
             return False
-        if freq == self.lo_freq:
+        if self.lo_freq == -freq:
             return True
         self.lo_freq = -freq
         self.freq_xlat.set_center_freq(self.lo_freq)
